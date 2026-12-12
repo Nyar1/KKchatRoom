@@ -23,14 +23,24 @@ const $ = id => document.getElementById(id);
 const statusEl = $('status'), connectButton = $('connect'), input = $('content');
 const sendButton = $('send'), notice = $('notice'), list = $('messages');
 const encoder = new TextEncoder();
+const Action_SendMsg = 1;
+const lobbyId = 'lobby';
+const maxMessageSize = 512;
 let socket = null;
 let messages = [];
 let arrival = 0;
-const payload = () => JSON.stringify({messageType:'TEXT', content:input.value.trim()});
+function sendRequest(content) {
+  return JSON.stringify({action: Action_SendMsg, content});
+}
+function messageBytes() {
+  return encoder.encode(JSON.stringify({hubId: lobbyId, messageType: 'TEXT', content: input.value.trim()}));
+}
 function refresh() {
-  const bytes = encoder.encode(payload()).length;
-  $('counter').textContent = `${bytes} / 512 字节`;
-  sendButton.disabled = !socket || socket.readyState !== WebSocket.OPEN || !input.value.trim() || bytes > 512;
+  // Go 的 Content 是 []byte，JSON 中每 3 字节编码为 4 个 Base64 字符。
+  const bytes = sendRequest('').length + 4 * Math.ceil(messageBytes().length / 3);
+  $('counter').textContent = `${bytes} / ${maxMessageSize} 字节`;
+  sendButton.disabled = socket?.readyState !== WebSocket.OPEN || !input.value.trim() || bytes > maxMessageSize;
+  return bytes;
 }
 function setState(text, state) { statusEl.textContent=text; statusEl.dataset.state=state; refresh(); }
 function render() {
@@ -55,7 +65,7 @@ function connect() {
   }
   if(socket && socket.readyState!==WebSocket.CLOSED) return;
   notice.textContent='';
-  const ws=new WebSocket(`${location.protocol==='https:'?'wss:':'ws:'}//${location.host}/ws`);
+  const ws=new WebSocket(`${location.protocol==='https:'?'wss:':'ws:'}//${location.host}/handleConnection`);
   socket=ws; connectButton.disabled=true; setState('连接中…','connecting');
   ws.onopen=()=>{setState('● 已连接','online');connectButton.disabled=false;connectButton.textContent='断开';};
   ws.onmessage=event=>{
@@ -96,10 +106,14 @@ connectButton.onclick=()=>{
   connect();
 };
 $('form').onsubmit=event=>{
-  event.preventDefault(); refresh();
-  if(encoder.encode(payload()).length>512){notice.textContent='消息过长：正文和 JSON 字段合计不能超过 512 字节。';return;}
+  event.preventDefault();
+  if(refresh()>maxMessageSize){notice.textContent=`消息过长，编码后的请求不能超过 ${maxMessageSize} 字节。`;return;}
   if(sendButton.disabled) return;
-  try {socket.send(payload());input.value='';notice.textContent='';refresh();input.focus();}
+  try {
+    const content = btoa(String.fromCharCode(...messageBytes()));
+    socket.send(sendRequest(content));
+    input.value='';notice.textContent='';refresh();input.focus();
+  }
   catch(error){notice.textContent='发送失败：'+error.message;}
 };
 input.oninput=refresh;
