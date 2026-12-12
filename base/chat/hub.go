@@ -25,14 +25,23 @@ func (h *Hub) NextSequence() uint32 {
 	return h.Sequence
 }
 
-// newHub 创建客户端管理器并初始化消息与连接管理通道。
-func newHub() *Hub {
+// NewHub 创建客户端管理器并初始化消息与连接管理通道。
+func NewHub() *Hub {
 	return &Hub{
 		broadcast:  make(chan Message),
 		register:   make(chan *Client),
 		unregister: make(chan *Client),
 		clients:    make(map[*Client]bool),
 	}
+}
+
+// LoadHub 加载持久化中的聊天单位信息。
+func LoadHub(hubID string) *Hub {
+	hub := NewHub()
+	hub.HubID = hubID
+	hub.Sequence = 0 //todo 需要取持久化查询
+	hub.clients = make(map[*Client]bool)
+	return hub
 }
 
 // run 持续处理客户端注册、退出和消息广播。

@@ -10,22 +10,10 @@ import (
 
 // Start 启动客户端管理器，注册路由并监听 HTTP 服务。
 func Start() {
-	hub := newHub() /**/
-	go hub.run()
+	//初始化服务所需
+	InitDispatcher()
 	//配置路由
-	mux := http.NewServeMux()
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/" {
-			http.NotFound(w, r)
-			return
-		}
-		http.ServeFile(w, r, "web/index.html")
-	})
-	mux.HandleFunc("/hello", hello)
-	mux.HandleFunc("/wjsm", wjsm)
-	mux.HandleFunc("/ws", func(writer http.ResponseWriter, request *http.Request) {
-		OnWs(hub, writer, request)
-	})
+	mux := GetMux()
 	config, err := configResources.LoadConfig("?")
 	if err != nil {
 		slog.Error("Start err:", "tools.LoadConfig(", err.Error())
@@ -64,8 +52,8 @@ func wjsm(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// OnWs 将 HTTP 请求升级为 WebSocket，注册客户端并启动消息收发。
-func OnWs(hub *Hub, w http.ResponseWriter, r *http.Request) {
+// HandleConnection 将 HTTP 请求升级为 WebSocket，注册客户端并启动消息收发。
+func HandleConnection(w http.ResponseWriter, r *http.Request) {
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		slog.Error(err.Error())
@@ -77,8 +65,10 @@ func OnWs(hub *Hub, w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	slog.Info("客户端连接", "ip", ip, "port", port)
-	client := NewClient(conn, hub, r)
-	client.hub.register <- client
+	client := NewClient(conn, r)
+	//加入处理器的在线用户列表
+	AddClient(client)
+	//client.hub.register <- client
 	go client.writePump()
 	go client.readPump()
 }

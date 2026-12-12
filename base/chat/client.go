@@ -44,12 +44,17 @@ type Client struct {
 	KKcrName string
 }
 
+type ActioBody struct {
+	Action  uint8
+	Content []byte
+}
+
 // NewClient 创建客户端并初始化消息发送队列。
-func NewClient(conn *websocket.Conn, hub *Hub, r *http.Request) *Client {
+func NewClient(conn *websocket.Conn, r *http.Request) *Client {
 	cId := `1937`
 	cName := `KK`
 	return &Client{
-		hub:      hub,
+		//hub:      hub,
 		conn:     conn,
 		send:     make(chan Message, 256),
 		KKUId:    cId,
@@ -57,7 +62,7 @@ func NewClient(conn *websocket.Conn, hub *Hub, r *http.Request) *Client {
 	}
 }
 
-// readPump 持续读取客户端消息，整理后交给 Hub 广播。
+// readPump 持续读取客户端消息，整理后交给 DispatcherBody 处理。
 func (c *Client) readPump() {
 	defer func() {
 		c.hub.unregister <- c
@@ -67,7 +72,7 @@ func (c *Client) readPump() {
 	c.conn.SetReadDeadline(time.Now().Add(pongWait))
 	c.conn.SetPongHandler(func(string) error { c.conn.SetReadDeadline(time.Now().Add(pongWait)); return nil })
 	for {
-		_, messageBody, err := c.conn.ReadMessage()
+		_, action, err := c.conn.ReadMessage()
 		if websocket.IsUnexpectedCloseError(err, websocket.CloseGoingAway, websocket.CloseAbnormalClosure) {
 			slog.Error(fmt.Sprintf("read err: %v", err))
 			return
@@ -76,15 +81,17 @@ func (c *Client) readPump() {
 			slog.Error(fmt.Sprintf("客户端%v接收消息报错", c.KKUId), "readPump err", err.Error())
 			return
 		}
-		slog.Info(string(messageBody))
-		message := Message{}
-		if err = json.Unmarshal(messageBody, &message); err != nil {
-			message = NewMessage()
-			message.Content = string(messageBody)
-			message.MessageType = MsgTypeTest
+		slog.Info(string(action))
+		//把action传给Dispatcher
+		actionBody := &ActioBody{}
+		if err = json.Unmarshal(action, actionBody); err != nil {
+			slog.Warn("请求格式错误", "err", err)
+			continue
 		}
-		message.Check(c)
-		c.hub.broadcast <- message
+		dispatcher.DisChan <- &DispatcherReq{
+			Client:     c,
+			ActionBody: actionBody,
+		}
 	}
 }
 
