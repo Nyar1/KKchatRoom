@@ -3,6 +3,7 @@ package chat
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"time"
 )
 
@@ -42,11 +43,11 @@ func (message *Message) Check(c *Client) {
 	message.Content = string(bytes.TrimSpace(bytes.Replace([]byte(message.Content), newline, space, -1)))
 	message.CreatedAt = now
 	message.UpdatedAt = now
-	message.HubID = c.hub.HubID
+	//message.HubID = c.hub.HubID
 	message.SenderID = c.KKUId
 }
 
-func SendMessage(dispatcherReq *DispatcherReq) {
+func SendMessage(dispatcherReq *DispatcherReq) error {
 	content := dispatcherReq.ActionBody.Content
 	message := Message{}
 	if err := json.Unmarshal(content, &message); err != nil {
@@ -57,16 +58,20 @@ func SendMessage(dispatcherReq *DispatcherReq) {
 	message.Check(dispatcherReq.Client)
 	//判断服务中有无hub，没有就生成
 	if !HasHub(message.HubID) {
-		hub := LoadHub(message.HubID)
+		hub, err := LoadHub(message.HubID)
+		if err != nil {
+			return fmt.Errorf(`LoadHub Err: %w`, err)
+		}
 		AddHub(hub)
 	}
 	hub := dispatcher.Hubs[message.HubID]
-	//存入mysql todo
+	//将消息信息存入mysql todo
 	//发送给在线client
-	for client := range hub.clients {
-		if c, ok := dispatcher.Clients[client.KKUId]; ok {
+	for memeber := range hub.members {
+		if c, ok := dispatcher.Clients[memeber]; ok {
 			c.send <- message
 		}
 	}
 	//dispatcherReq.Client.hub.broadcast <- message
+	return nil
 }

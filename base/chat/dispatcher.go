@@ -1,5 +1,7 @@
 package chat
 
+import "log/slog"
+
 // 聊天处理器 用来处理用户的不同动作
 type DispatcherBody struct {
 	DisChan chan *DispatcherReq
@@ -45,10 +47,11 @@ func (d *DispatcherBody) Handle() {
 		if work == nil || work.ActionBody == nil {
 			continue
 		}
+		var err error
 		switch work.ActionBody.Action {
 		case Action_Unknown:
 		case Action_SendMsg:
-			SendMessage(work)
+			err = SendMessage(work)
 		case Action_GetFriends:
 		case Action_AddFriend:
 		case Action_DeleteFriend:
@@ -56,6 +59,13 @@ func (d *DispatcherBody) Handle() {
 		case Action_CreateGroup:
 		default:
 			continue
+		}
+		if err != nil {
+			slog.Error("处理请求失败",
+				"userID", work.Client.KKUId,
+				"action", work.ActionBody.Action,
+				"err", err,
+			)
 		}
 	}
 }

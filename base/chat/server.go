@@ -2,14 +2,21 @@ package chat
 
 import (
 	"KKchatRoom/configResources"
+	"encoding/json"
 	"fmt"
+	"github.com/gorilla/websocket"
 	"log/slog"
 	"net"
 	"net/http"
+	"time"
 )
+
+var TestUserMap map[string]string
 
 // Start 启动客户端管理器，注册路由并监听 HTTP 服务。
 func Start() {
+	//demo
+	TestUserMap = make(map[string]string)
 	//初始化服务所需
 	InitDispatcher()
 	//配置路由
@@ -66,9 +73,33 @@ func HandleConnection(w http.ResponseWriter, r *http.Request) {
 	}
 	slog.Info("客户端连接", "ip", ip, "port", port)
 	client := NewClient(conn, r)
+	if client == nil { // todo demo
+		slog.Error("创建客户端失败，在线人数已满")
+
+		conn.WriteControl(
+			websocket.CloseMessage,
+			websocket.FormatCloseMessage(
+				websocket.CloseInternalServerErr,
+				"创建客户端失败",
+			),
+			time.Now().Add(writeWait),
+		)
+
+		conn.Close()
+		return
+	}
 	//加入处理器的在线用户列表
 	AddClient(client)
 	//client.hub.register <- client
 	go client.writePump()
 	go client.readPump()
+
+	message, _ := json.Marshal(struct {
+		Type     string `json:"type"`
+		UserId   string `json:"userId"`
+		Nickname string `json:"nickname"`
+	}{"identity",
+		client.KKUId,
+		client.KKcrName})
+	client.conn.WriteMessage(websocket.TextMessage, message)
 }

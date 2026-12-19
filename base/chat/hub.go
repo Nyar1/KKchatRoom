@@ -7,6 +7,8 @@ type Hub struct {
 	// 已注册的客户端。
 	clients map[*Client]bool
 
+	members map[string]interface{}
+
 	// 接收客户端发来的消息的通道。
 	broadcast chan Message
 
@@ -32,16 +34,21 @@ func NewHub() *Hub {
 		register:   make(chan *Client),
 		unregister: make(chan *Client),
 		clients:    make(map[*Client]bool),
+		members:    make(map[string]interface{}),
 	}
 }
 
 // LoadHub 加载持久化中的聊天单位信息。
-func LoadHub(hubID string) *Hub {
+func LoadHub(hubID string) (*Hub, error) {
 	hub := NewHub()
 	hub.HubID = hubID
 	hub.Sequence = 0 //todo 需要取持久化查询
+	clientList := []string{`1937`, `115`}
 	hub.clients = make(map[*Client]bool)
-	return hub
+	for i := range clientList {
+		hub.members[clientList[i]] = true
+	}
+	return hub, nil
 }
 
 // run 持续处理客户端注册、退出和消息广播。
