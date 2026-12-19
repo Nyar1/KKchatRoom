@@ -11,9 +11,19 @@ header > div:first-child { min-width: 0; }
 .message.mine { align-self: flex-end; }
 .mine .meta { text-align: right; }
 .mine .bubble { background: #365cd5; color: white; border-radius: 15px 3px 15px 15px; }
-@media (max-width: 560px) {
-  header { flex-wrap: wrap; }
-  .actions { flex-wrap: wrap; }
+.history { display:flex; align-items:center; justify-content:space-between; gap:8px;
+  padding:5px 24px; font-size:12px; color:#5f6d87; background:#f7f9fd; }
+#clearHistory { padding:7px 2px; font-size:12px; background:transparent; color:#365abb; }
+#status[data-state=retry] { color:#92590b; }
+#messages { min-height:0; }
+#notice:empty { display:none; }
+@media(max-width:560px) {
+  .history { padding:3px 16px; }
+  .subtitle { display:none; }
+  header { padding:14px 16px; flex-wrap:wrap; }
+  .actions { flex-wrap:wrap; }
+  .connection { gap:6px; }
+  #connect { font-size:14px; padding:8px 10px; }
 }
 </style>
 </head>
@@ -22,11 +32,15 @@ header > div:first-child { min-width: 0; }
 <header>
   <div>
     <h1>KK 聊天室</h1>
-    <p class="subtitle">公共聊天室 · 消息仅保留在当前页面</p>
+    <p class="subtitle">公共聊天室</p>
     <p id="identity" role="status"></p>
   </div>
   <div class="connection"><span id="status" role="status">未连接</span><button id="connect" type="button">连接</button></div>
 </header>
+<div class="history">
+  <span id="cacheInfo">等待确认身份</span>
+  <button id="clearHistory" type="button" disabled>清空本地记录</button>
+</div>
 <ul id="messages" aria-label="聊天消息" aria-live="polite"><li id="empty">还没有消息<br>开两个窗口，试着打个招呼吧。</li></ul>
 <footer>
 <p id="notice" role="status"></p>
@@ -42,10 +56,65 @@ const encoder = new TextEncoder();
 const Action_SendMsg = 1;
 const lobbyId = 'lobby';
 const maxMessageSize = 512;
+const historyLimit = 500;
+const historyHint = `本机保留最近 ${historyLimit} 条`;
 let socket = null;
 let currentUserId = null;
 let messages = [];
-let arrival = 0;
+let sessionStart = 0;
+
+// 只有服务端发来的 identity 能决定读取哪个账号的缓存。
+function historyKey() {
+  return JSON.stringify(['KKchatRoom', 1, currentUserId, lobbyId]);
+}
+function isChat(message) {
+  return typeof message?.content === 'string' && !message.type &&
+    (!message.hubId || message.hubId === lobbyId);
+}
+function saveHistory() {
+  if (!currentUserId) return;
+  try {
+    if (messages.length) localStorage.setItem(historyKey(), JSON.stringify(messages));
+    else localStorage.removeItem(historyKey());
+    $('cacheInfo').textContent = historyHint;
+  } catch {
+    $('cacheInfo').textContent = '本地保存失败，仅本页可见';
+  }
+}
+function restoreHistory() {
+  const early = messages;
+  messages = [];
+  try {
+    const saved = JSON.parse(localStorage.getItem(historyKey()) || '[]');
+    messages = saved.filter(isChat).slice(-historyLimit);
+    $('cacheInfo').textContent = historyHint;
+  } catch {
+    $('cacheInfo').textContent = '无法读取本地记录';
+  }
+  // 服务重启可能导致序号归零，历史记录和新消息分开排序。
+  sessionStart = messages.length;
+  for (const message of early) addMessage(message);
+  return early.length > 0;
+}
+function addMessage(message) {
+  if (message.messageId && messages.some(m => m.messageId === message.messageId)) return;
+  if (message.hidden) message.content = '';
+  let i = messages.length;
+  while (message.sequence > 0 && i > sessionStart && messages[i-1].sequence > message.sequence) i--;
+  messages.splice(i, 0, message);
+  if (messages.length > historyLimit) {
+    messages.shift();
+    sessionStart = Math.max(0, sessionStart - 1);
+  }
+}
+$('clearHistory').onclick = () => {
+  if (!currentUserId || !confirm('清除这个账号在本机保存的大厅消息？')) return;
+  messages = [];
+  sessionStart = 0;
+  saveHistory();
+  render();
+};
+
 function sendRequest(content) {
   return JSON.stringify({action: Action_SendMsg, content});
 }
@@ -60,9 +129,17 @@ function refresh() {
   return bytes;
 }
 function setState(text, state) { statusEl.textContent=text; statusEl.dataset.state=state; refresh(); }
-function render() {
+function render(scrollToBottom = false) {
+  $('clearHistory').disabled = !currentUserId || !messages.length;
+  if (!messages.length) {
+    const empty = document.createElement('li');
+    empty.id = 'empty';
+    empty.textContent = '还没有消息，打个招呼吧。';
+    list.replaceChildren(empty);
+    return;
+  }
   const nearBottom = list.scrollHeight-list.scrollTop-list.clientHeight < 90;
-  const nodes = messages.map(({message}) => {
+  const nodes = messages.map(message => {
     const item=document.createElement('li'); item.className='message';
     const mine = currentUserId !== null && message.senderId === currentUserId;
     item.classList.toggle('mine', mine);
@@ -77,74 +154,127 @@ function render() {
     item.append(meta,body); return item;
   });
   list.replaceChildren(...nodes);
-  if(nearBottom) list.scrollTop=list.scrollHeight;
+  if(scrollToBottom || nearBottom) list.scrollTop=list.scrollHeight;
+}
+
+function receive(data) {
+  if (typeof data !== 'string') {
+    notice.textContent = '收到了不支持的二进制消息。';
+    return;
+  }
+  let changed = false, restored = false;
+  for (const line of data.split('\n').filter(x => x.trim())) {
+    try {
+      const message = JSON.parse(line);
+      if (message?.type === 'identity') {
+        const {userId, nickname} = message;
+        if (typeof userId !== 'string' || !userId.trim()) throw new Error('身份消息缺少有效的 userId');
+        if (currentUserId && currentUserId !== userId) throw new Error('当前连接的用户 ID 不一致');
+        if (!currentUserId) {
+          currentUserId = userId;
+          changed = restoreHistory();
+          restored = true;
+        }
+        const name = typeof nickname === 'string' ? nickname.trim() : '';
+        $('identity').textContent = name ? `我：${name} · ID ${userId}` : `我的 ID：${userId}`;
+      } else if (isChat(message)) {
+        addMessage(message);
+        changed = true;
+      }
+    } catch (error) {
+      notice.textContent = '收到的消息格式不正确：' + error.message;
+    }
+  }
+  if (changed) saveHistory();
+  if (restored || changed) render(restored);
+}
+
+// 短暂断网时退避重试；手动断开或被服务端拒绝时等待手动连接。
+let autoConnect = true;
+let retryTimer, openTimer, attempts = 0;
+function scheduleRetry() {
+  clearTimeout(retryTimer);
+  if (!autoConnect || socket || document.hidden || !navigator.onLine) return;
+  const seconds = Math.min(30, 2 ** attempts++);
+  setState(`${seconds} 秒后重连`, 'retry');
+  retryTimer = setTimeout(resume, seconds * 1000);
 }
 function connect() {
-  if(location.protocol!=='http:' && location.protocol!=='https:') {
-    notice.textContent='请启动 Go 服务，然后通过服务地址打开此页面，不要直接双击 HTML 文件。'; return;
+  if (!autoConnect || socket || !navigator.onLine) return;
+  if (!['http:', 'https:'].includes(location.protocol)) {
+    notice.textContent = '请通过 Go 服务地址打开页面。';
+    return;
   }
-  if(socket && socket.readyState!==WebSocket.CLOSED) return;
-  notice.textContent='';
-  const ws=new WebSocket(`${location.protocol==='https:'?'wss:':'ws:'}//${location.host}/handleConnection`);
-  socket=ws; connectButton.disabled=true; setState('连接中…','connecting');
-  ws.onopen=()=>{
-    $('identity').textContent='等待服务器发送身份…';
-    setState('● 已连接','online');
-    connectButton.disabled=false;
-    connectButton.textContent='断开';
-  };
-  ws.onmessage=event=>{
-    if(socket!==ws) return;
-    // 同时兼容一帧一个 JSON，以及旧后端按换行合并多个 JSON 的格式。
-    if(typeof event.data!=='string') {notice.textContent='收到了不支持的二进制消息。';return;}
-    let changed=false;
-    for(const line of event.data.split('\n').filter(x=>x.trim())) {
-      try {
-        const message=JSON.parse(line);
-        // 身份只属于本次连接，不作为聊天消息展示或回传。
-        if(message?.type === 'identity') {
-          const {userId, nickname} = message;
-          if(typeof userId !== 'string' || !userId.trim()) throw new Error('身份消息缺少有效的 userId');
-          if(currentUserId !== null && currentUserId !== userId) throw new Error('当前连接的用户 ID 不一致');
-          currentUserId = userId;
-          const name = typeof nickname === 'string' ? nickname.trim() : '';
-          $('identity').textContent = name ? `我：${name} · ID ${userId}` : `我的 ID：${userId}`;
-          if(messages.length) changed = true;
-          continue;
-        }
-        if(!message || typeof message.content!=='string') throw new Error('消息缺少正文');
-        messages.push({message,arrival:arrival++}); changed=true;
-      } catch(error) {notice.textContent='收到的消息格式不正确：'+error.message;}
+  clearTimeout(retryTimer);
+  const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/handleConnection`);
+  socket = ws;
+  setState('连接中…', 'connecting');
+  connectButton.textContent = '断开';
+  openTimer = setTimeout(() => {
+    if (ws === socket && ws.readyState === WebSocket.CONNECTING) {
+      disconnect('连接超时');
+      scheduleRetry();
     }
-    if(changed) {
-      messages.sort((a,b)=>{
-        if(a.message.hubId!==b.message.hubId) return a.arrival-b.arrival;
-        const x=a.message.sequence,y=b.message.sequence;
-        return Number.isFinite(x)&&Number.isFinite(y) ? x-y || a.arrival-b.arrival : a.arrival-b.arrival;
-      });
-      // 限制页面保留数量，避免长时间打开后 DOM 无限增长。
-      if(messages.length>500) messages=messages.slice(-500);
-      render();
-    }
+  }, 10000);
+  let openedAt = 0;
+  ws.onopen = () => {
+    if (ws !== socket) return;
+    clearTimeout(openTimer);
+    notice.textContent = '';
+    openedAt = Date.now();
+    messages = [];
+    sessionStart = 0;
+    render();
+    $('identity').textContent = '等待服务器发送身份…';
+    $('cacheInfo').textContent = '等待确认身份';
+    setState('● 已连接', 'online');
   };
-  ws.onerror=()=>{notice.textContent='连接失败，请确认 Go 服务已启动，并通过同一服务地址打开页面。';};
-  ws.onclose=event=>{
-    if(socket!==ws) return;
-    currentUserId = null;
-    $('identity').textContent = '';
-    socket=null; connectButton.disabled=false;connectButton.textContent='重新连接';setState('○ 已断开','offline');
-    if(event.code===1009) notice.textContent='消息超过服务器大小限制，请缩短后重新连接。';
-    else if(event.reason && event.code!==1000) notice.textContent=`连接关闭（${event.code}）${event.reason}`;
-    else if(!notice.textContent) notice.textContent='连接已断开，重新连接后可继续聊天。';
-    // 当前后端重启后序号从头计数，重连时清空本页记录，避免混排。
+  ws.onmessage = event => {
+    if (ws === socket) receive(event.data);
+  };
+  ws.onclose = event => {
+    if (ws !== socket) return;
+    disconnect();
+    if (openedAt && Date.now() - openedAt > 10000) attempts = 0;
+    if ([1008, 1009].includes(event.code)) autoConnect = false;
+    notice.textContent = event.reason || (event.code === 1009 ? '消息超过服务器大小限制' : '连接已断开');
+    scheduleRetry();
   };
 }
-connectButton.onclick=()=>{
-  if(socket?.readyState===WebSocket.OPEN) {socket.close(1000,'用户断开');return;}
-  messages=[];arrival=0;list.replaceChildren();
-  const empty=document.createElement('li');empty.id='empty';empty.textContent='等待新消息……';list.append(empty);
-  connect();
+function disconnect(reason) {
+  clearTimeout(openTimer);
+  clearTimeout(retryTimer);
+  const ws = socket;
+  socket = null;
+  if (ws && ws.readyState < WebSocket.CLOSING) ws.close(1000, reason);
+  currentUserId = null;
+  $('identity').textContent = '';
+  $('clearHistory').disabled = true;
+  connectButton.textContent = '重新连接';
+  setState(navigator.onLine ? '○ 已断开' : '网络不可用', 'offline');
+}
+function resume() {
+  if (document.hidden || !autoConnect) return;
+  if (socket && socket.readyState >= WebSocket.CLOSING) disconnect();
+  if (!socket) connect();
+}
+connectButton.onclick = () => {
+  autoConnect = !socket;
+  if (autoConnect) {
+    attempts = 0;
+    connect();
+  } else {
+    disconnect('用户断开');
+    notice.textContent = '';
+  }
 };
+window.addEventListener('offline', () => disconnect('网络断开'));
+window.addEventListener('online', resume);
+window.addEventListener('pagehide', () => disconnect('页面关闭'));
+window.addEventListener('pageshow', resume);
+window.addEventListener('focus', resume);
+document.addEventListener('visibilitychange', resume);
+
 $('form').onsubmit=event=>{
   event.preventDefault();
   if(refresh()>maxMessageSize){notice.textContent=`消息过长，编码后的请求不能超过 ${maxMessageSize} 字节。`;return;}
@@ -160,8 +290,9 @@ input.oninput=refresh;
 input.onkeydown=event=>{
   if(event.key==='Enter'&&!event.shiftKey&&!event.isComposing){event.preventDefault();$('form').requestSubmit();}
 };
-window.addEventListener('pagehide',()=>socket?.close(1000,'页面关闭'));
-refresh();connect();
+refresh();
+if (navigator.onLine) connect();
+else disconnect();
 </script>
 </body>
 </html>
